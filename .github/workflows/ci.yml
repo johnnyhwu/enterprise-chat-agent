@@ -1,0 +1,70 @@
+name: CI Quality & Architecture Fitness Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python-quality-and-fitness:
+    name: Python Lint, Anti-Overfit Audit & Pytest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync workspace dependencies
+        run: uv sync --all-packages --dev
+
+      - name: Ruff lint check
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Architecture Fitness & Anti-Overfit Audit (G1-G5 + Hexagonal Purity)
+        run: uv run pytest packages/enterprise-agent-harness/tests/test_generalization_audit.py -vv
+
+      - name: Full Python unit & integration test suite
+        run: uv run pytest -q
+
+  web-ui-quality:
+    name: Web UI Typecheck, Vitest & Production Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: enterprise-chat-ui
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: enterprise-chat-ui/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Run Vitest unit tests
+        run: npm run test -- --run
+
+      - name: Production Vite build
+        run: npm run build

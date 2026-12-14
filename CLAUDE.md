@@ -1,39 +1,19 @@
-# Enterprise Agent Platform — Engineering Rules for AI Workers
+# EnterpriseChat Agent Platform — Claude Code Rules (`CLAUDE.md`)
 
-## Single Source of Truth
-- Always read `docs/architecture_spec.md` before designing or implementing any component.
-- Follow the Hexagonal Architecture (Ports & Adapters), PostgreSQL schema, API contracts, and 6-layer security rules defined in `docs/architecture_spec.md`.
+> **Master Ruleset**: Read and strictly follow [`AGENTS.md`](./AGENTS.md) and [`docs/architecture_spec.md`](./docs/architecture_spec.md) before making any changes.
+> `AGENTS.md` is the canonical cross-agent engineering contract for this repository (shared by AGY, Claude Code, Codex, and human engineers).
 
-## Environment & Packaging Rules (STRICT)
-- **NEVER install system packages or global pip packages.**
-- Use `uv` strictly inside this repo's virtual environment (`.venv/`).
-- Run tests with: `uv run pytest`
-- Run linter/formatter with: `uv run ruff check .` and `uv run ruff format --check .`
-- Python version: **3.12+**. Use modern type annotations (`list[...]`, `X | None`, `Protocol`, `StrEnum`, `dataclass` / Pydantic v2 `BaseModel`).
-
-## Architectural Boundaries (Hexagonal)
-1. `packages/enterprise-agent-harness/src/agent_harness/domain/`
-   - Pure domain models & value objects ONLY.
-   - **Zero imports** from FastAPI, asyncpg, redis, minio, httpx, pydantic_ai, or any infrastructure library.
-2. `packages/enterprise-agent-harness/src/agent_harness/ports/`
-   - Pure `typing.Protocol` interfaces depending ONLY on `domain/`.
-3. `packages/enterprise-agent-harness/src/agent_harness/application/`
-   - Core orchestration (`TurnOrchestrator`, `ContextAssembler`, `HookBus`, `PluginLoader`, `ToolDispatcher`, `PendingQueueManager`).
-   - Depends ONLY on `domain/` and `ports/`. NEVER import concrete adapters.
-4. `packages/enterprise-agent-harness/src/agent_harness/tools/`
-   - Core built-in tools depending ONLY on `domain/` and `ports/`.
-5. `packages/enterprise-agent-harness/src/agent_harness/adapters/`
-   - Concrete inbound/outbound/mock adapters implementing `ports/`.
-
-## Security & Multi-Tenancy Rules (NON-NEGOTIABLE)
-- Every store/tool/adapter method MUST accept `auth: AuthContext` and enforce `user_id = auth.user_id`.
-- `user_id` MUST NEVER come from request body or LLM tool arguments — only from verified `AuthContext`.
-- PostgreSQL queries MUST set `SET LOCAL app.current_user_id = ...` inside transactions so RLS enforces tenant isolation.
-- All file paths in virtual workspace MUST prevent path traversal (`..`, absolute escape).
-- Artifact storage keys MUST be prefixed with `users/{auth.user_id}/sessions/{session_id}/branches/{branch_id}/...`.
-- Domain Agent thinking streams MUST bypass Main Agent LLM context and go directly to the session's SSE stream.
-
-## Testing Standards
-- Every module must ship with thorough `pytest` + `pytest-asyncio` unit tests covering happy paths, edge cases, error handling, and cross-tenant isolation.
-- Keep tests fast, deterministic, and independent (no external network required for unit tests).
-- Never skip failing tests or weaken assertions.
+## Quick-Reference Non-Negotiables
+1. **Zero Core Overfitting**: Never hardcode business/department/plugin names (`tkms`, `jev`, `docling`, `ag_chart`, etc.) or feature-specific branches inside `packages/enterprise-agent-harness/src/agent_harness/`. Prefer Plugins (`services/main-agent-service/src/main_agent_service/plugins/`) or declarative `ToolDefinition` / `TurnPlan` / `HookResult` fields.
+2. **Strict Hexagonal Imports**: `domain/` → zero external deps; `ports/` → `domain/` only; `application/` & `tools/` → `domain/` + `ports/` only; `adapters/` → implements `ports/`.
+3. **Parameterized RLS & Multi-Tenancy**: Always use `tenant_transaction(auth)` (`SELECT set_config('app.current_user_id', $1, true)`) — NEVER string-interpolated `SET LOCAL`. `user_id` comes ONLY from verified `AuthContext`.
+4. **Zero Host Pollution**: Use `.venv/` via `uv` strictly; never install global Python/Node packages.
+5. **Mandatory Pre-Finish Gate**:
+   ```bash
+   uv run ruff check .
+   uv run ruff format --check .
+   uv run pytest packages/enterprise-agent-harness/tests/test_generalization_audit.py -v
+   uv run pytest -q
+   ```
+   (Plus `RUN_DOCKER_E2E=1 uv run pytest tests/test_docker_e2e.py -vv` whenever changing Docker, migrations, or cross-service integration.)
+6. **Spec Alignment**: Keep `docs/architecture_spec.md` aligned whenever changing APIs, schemas, Ports, or architectural decisions.

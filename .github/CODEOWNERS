@@ -1,0 +1,13 @@
+# Protect Core Harness SDK, DB migrations, Architecture Spec, and Agent Governance rules.
+# Any PR touching these paths requires Architect / Maintainer review, while teams can
+# freely iterate on department plugins and UI without bottlenecking.
+
+/AGENTS.md                                                              @johnnyhwu
+/CLAUDE.md                                                              @johnnyhwu
+/.github/                                                               @johnnyhwu
+/docs/architecture_spec.md                                              @johnnyhwu
+/packages/enterprise-agent-harness/migrations/                          @johnnyhwu
+/packages/enterprise-agent-harness/src/agent_harness/domain/            @johnnyhwu
+/packages/enterprise-agent-harness/src/agent_harness/ports/             @johnnyhwu
+/packages/enterprise-agent-harness/src/agent_harness/application/       @johnnyhwu
+/packages/enterprise-agent-harness/tests/test_generalization_audit.py   @johnnyhwu
