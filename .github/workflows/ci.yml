@@ -26,7 +26,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Sync workspace dependencies
-        run: uv sync --all-packages --dev
+        run: uv sync --all-packages --all-extras --dev
 
       - name: Ruff lint check
         run: uv run ruff check .
@@ -35,7 +35,7 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Architecture Fitness & Anti-Overfit Audit (G1-G5 + Hexagonal Purity)
-        run: uv run pytest packages/enterprise-agent-harness/tests/test_generalization_audit.py -vv
+        run: uv run pytest tests/test_generalization_audit.py -vv
 
       - name: Full Python unit & integration test suite
         run: uv run pytest -q
@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: enterprise-chat-ui
+        working-directory: examples/enterprise-platform/web-ui
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -55,7 +55,7 @@ jobs:
         with:
           node-version: "20"
           cache: npm
-          cache-dependency-path: enterprise-chat-ui/package-lock.json
+          cache-dependency-path: examples/enterprise-platform/web-ui/package-lock.json
 
       - name: Install dependencies
         run: npm ci || npm install

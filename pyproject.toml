@@ -1,13 +1,38 @@
 [project]
-name = "enterprise-chat-agent-workspace"
-version = "0.1.0"
-description = "Enterprise Multi-User AI Agent Platform (Phase 1)"
+name = "enterprise-agent-harness"
+version = "0.5.0"
+description = "Enterprise Hexagonal Agent Harness SDK (Stateless, Multi-User, Zero-PVC)"
 requires-python = ">=3.12"
 dependencies = [
-    "enterprise-agent-harness[multimodal,durable]",
-    "backend-bff",
-    "main-agent-service",
-    "sandbox-executor",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "pydantic-ai-slim[openai]>=0.1.0",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "httpx>=0.27.2",
+    "asyncpg>=0.30.0",
+    "redis>=5.2.0",
+    "minio>=7.2.9",
+    "pyyaml>=6.0.2",
+    "python-multipart>=0.0.12",
+]
+
+[project.optional-dependencies]
+# Heavy, optional: Four-Lane Fast Upload processor + MultimodalVisionPlugin. The SDK core
+# (domain / ports / application / pydantic_ai_llm) never imports these.
+multimodal = [
+    "pillow>=10.4.0",
+    "defusedxml>=0.7.1",
+    "openpyxl>=3.1.5",
+    "pymupdf>=1.24.0",
+    "pymupdf4llm>=0.0.17",
+]
+# Optional Phase 2 Always-On & Durable Execution extra (DBOS + AES-256-GCM + Cron).
+# The SDK core (domain / ports / application) never imports these.
+durable = [
+    "cryptography>=43.0.0",
+    "croniter>=3.0.0",
+    "dbos>=1.0.0",
 ]
 
 [dependency-groups]
@@ -21,12 +46,18 @@ dev = [
     "locust>=2.32.0",
 ]
 
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_harness"]
+
 [tool.uv.workspace]
 members = [
-    "packages/enterprise-agent-harness",
-    "services/backend-bff",
-    "services/main-agent-service",
-    "services/sandbox-executor",
+    "examples/enterprise-platform/services/backend-bff",
+    "examples/enterprise-platform/services/main-agent-service",
+    "examples/enterprise-platform/services/sandbox-executor",
 ]
 
 [tool.uv.sources]
@@ -47,9 +78,9 @@ ignore = ["E501", "B008"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = [
-    "packages/enterprise-agent-harness/tests",
-    "services/backend-bff/tests",
-    "services/main-agent-service/tests",
-    "services/sandbox-executor/tests",
     "tests",
+    "examples/enterprise-platform/services/backend-bff/tests",
+    "examples/enterprise-platform/services/main-agent-service/tests",
+    "examples/enterprise-platform/services/sandbox-executor/tests",
+    "examples/enterprise-platform/tests",
 ]

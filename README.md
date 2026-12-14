@@ -1,90 +1,91 @@
-# EnterpriseChat Agent Platform & Harness SDK (`enterprise-chat-agent`)
+# `enterprise-agent-harness` — Enterprise Hexagonal Agent SDK
 
-> **The centerpiece of this repository is [`packages/enterprise-agent-harness`](./packages/enterprise-agent-harness/)** — a reusable, zero-PVC, Hexagonal Python 3.12+ Agent SDK built for **100K+ internal users**, **1,000+ concurrent requests**, and **strict multi-tenant isolation**.
->
-> Everything else in this repository (`services/*`, `enterprise-chat-ui/`, `docker-compose.yml`, `loadtests/`) is a **complete, runnable Reference Platform** demonstrating how to wire the SDK into a real enterprise stack (SSO/AAA, PostgreSQL RLS, MinIO, Redis, Linux Landlock Sandbox, Google A2A Domain Agents, MCP, and React Web UI).
+A reusable, stateless, zero-PVC, Hexagonal Python 3.12+ Agent SDK engineered for **100K+ internal users**, **1,000+ concurrent requests**, and **zero cross-tenant data leakage**.
+
+> This repository **is** the `enterprise-agent-harness` Python package (`src/agent_harness/`), accompanied by progressive runnable examples under [`examples/`](./examples/) — from a 75-line Domain Agent starter to a complete 9-container enterprise reference platform.
 
 ---
 
-## 1. Core SDK: `enterprise-agent-harness`
+## 1. Install the SDK
 
-If you are building a **Main Agent** or a department **Domain Agent**, you only need the SDK package under [`packages/enterprise-agent-harness`](./packages/enterprise-agent-harness/). See the standalone **[SDK Guide](./packages/enterprise-agent-harness/README.md)** and the 60-line **[Minimal Domain Agent Example](./examples/minimal-domain-agent/)**.
+Install directly from GitHub — only `src/agent_harness/` is packaged (zero example services or UI pulled):
 
-### Install Only the SDK (No UI / BFF / Sandbox Pulled)
+```bash
+# Core SDK
+uv add "enterprise-agent-harness @ git+https://github.com/johnnyhwu/enterprise-chat-agent.git"
 
-```toml
-# In your service's pyproject.toml
-[tool.uv.sources]
-enterprise-agent-harness = { git = "https://github.com/johnnyhwu/enterprise-chat-agent", subdirectory = "packages/enterprise-agent-harness" }
+# With optional multimodal upload/vision or Phase 2 Always-On (DBOS + AES-256-GCM + Cron)
+uv add "enterprise-agent-harness[multimodal,durable] @ git+https://github.com/johnnyhwu/enterprise-chat-agent.git"
 ```
 
-Optional extras keep the core lightweight:
-- `enterprise-agent-harness[multimodal]` — Four-Lane upload preprocessing (PDF/Office/CSV/images) + VLM vision tools.
-- `enterprise-agent-harness[durable]` — Phase 2 Always-On execution (DBOS step replay, AES-256-GCM token cipher, Cron/Timer scheduler).
+---
 
-### Key Capabilities
-- **Hexagonal Architecture (21 Outbound Ports + 3 Inbound UseCases)**: Swap `MemoryPort`, `CompactionPort`, `SessionStorePort`, `ArtifactStorePort`, `RealtimeBusPort`, or `TaskRuntimePort` at the Composition Root (`AgentApp`) without touching Core.
-- **Anti-Overfit Plugin System**: Extend via `PluginManifest` (Tools + Skills + 6 Lifecycle Hooks + `TurnPlanner` + `PromptFragment`) and declarative `ToolDefinition` flags (`side_effect`, `untrusted_output`, `allowed_run_modes`, `omitted_params`, `bound_params`).
-- **Context Engineering**: KV-cache-friendly frozen prefix, token-aware non-destructive compaction, visibility-verified Read-Dedup, Pi-style Session Tree & Edit-and-Fork, and Antigravity-style Pending Queue (`next_iter` / `force_steer` / `after_turn`).
-- **Phase 2 Always-On & Concurrency Isolation**: Event Inbox (`pg_advisory_xact_lock`), atomic leased Timers with CAS `expected_status`, AES-256-GCM AEAD token encryption, DBOS durable replay, and pod-level `RunConcurrencyGuard` protecting interactive users from background cron floods (`HTTP 429` + `Retry-After`).
+## 2. Quick Start (15-Line Domain Agent)
+
+```python
+from agent_harness import AgentApp, DefaultEnterprisePlugins, HarnessPorts
+
+app = AgentApp.for_domain_agent(
+    name="reporting_agent",
+    description="Answers department KPI questions from the reporting warehouse",
+    system_prompt="You are a concise reporting assistant.",
+    plugins=[*DefaultEnterprisePlugins.standard(), my_reporting_plugin],
+    ports=HarnessPorts(memory=MyCustomMemoryAdapter()),  # swap any Port cleanly
+)
+
+# Exposes Google A2A endpoints + /.well-known/agent.json
+asgi_app = app.to_a2a_asgi()
+```
+
+### Hexagonal Design: Adapter vs. Plugin
+- **Adapter (`ports/` + `adapters/`) — 1-to-1 slot swap**: Replace `MemoryPort`, `CompactionPort`, `SessionStorePort`, `ArtifactStorePort`, `RealtimeBusPort`, `TaskRuntimePort`, `LLMEnginePort`, or `SandboxPort` at the Composition Root (`HarnessPorts`) without touching Core.
+- **Plugin (`PluginManifest`) — 1-to-many composition**: Bundle domain **Tools**, **Skills**, **6 Lifecycle Hooks**, **`TurnPlanner`**, and **`prompt_fragment`**. Tools declare capabilities (`side_effect`, `untrusted_output`, `allowed_run_modes`, `omitted_params`, `bound_params`) so Core stays 100% business-agnostic.
 
 ---
 
-## 2. Reference Platform (Complete Runnable Stack)
+## 3. Repository Layout & Progressive Examples
 
-The directories outside `packages/enterprise-agent-harness/` form a working enterprise reference deployment so teams can see how every port, plugin, and security boundary connects end-to-end:
+```text
+enterprise-chat-agent/
+├── src/agent_harness/                 # ★ Core SDK (domain, ports, application, tools, adapters, app.py)
+├── tests/                             # ★ Core SDK unit, security & anti-overfit audit tests
+├── migrations/                        # ★ PostgreSQL DDL + FORCE ROW LEVEL SECURITY migrations
+├── examples/
+│   ├── minimal-domain-agent/          # Example 1 (~75 lines): custom Tool + custom MemoryPort adapter
+│   └── enterprise-platform/           # Example 2 (9-container stack): BFF, Main Agent, Sandbox, Domain Agent, MCP, React UI
+├── docs/
+│   ├── architecture_spec.md           # Complete architecture specification (v3.0, 10 diagrams, ADRs, Q&A)
+│   └── diagrams/                      # High-resolution architecture diagrams
+├── AGENTS.md & CLAUDE.md              # Anti-Overfit & Hexagonal Architecture governance contract
+└── pyproject.toml                     # Root package: enterprise-agent-harness (v0.5.0)
+```
 
-| Path | Role | Purpose |
+| Example | What It Shows | Quick Start |
 |---|---|---|
-| [`packages/enterprise-agent-harness/`](./packages/enterprise-agent-harness/) | **Core SDK (Star)** | Reusable Hexagonal Agent Harness Python SDK (`v0.5`) |
-| [`examples/minimal-domain-agent/`](./examples/minimal-domain-agent/) | **SDK Starter** | ~60-line Domain Agent with custom Tool + custom `MemoryPort` adapter |
-| [`services/main-agent-service/`](./services/main-agent-service/) | Reference Service | Main Agent wiring (`A2ARouter`, `TKMS`, `Guardrail`, `SourceRef`, `TurnPlanner`, `AlwaysOnWorker`) |
-| [`services/backend-bff/`](./services/backend-bff/) | Reference Service | FastAPI BFF, SSE streaming, file upload/download proxy (`nosniff`, CSP `sandbox`, RFC 5987) |
-| [`services/sandbox-executor/`](./services/sandbox-executor/) | Reference Service | Ephemeral offline Linux Landlock sandbox (`egress: []`, startup live self-check, `O_NOFOLLOW`/`fstat`) |
-| [`services/domain-agent/`](./services/domain-agent/) | Reference Service | Example stateless A2A Domain Agent built on `AgentApp.for_domain_agent()` |
-| [`services/mcp-server/`](./services/mcp-server/) | Reference Service | Example MCP server (`search_tkms`, `source_reference`) |
-| [`enterprise-chat-ui/`](./enterprise-chat-ui/) | Reference Web UI | React 18 + Vite + Tailwind + Nginx production-grade chat UI (AG-Grid / AG-Charts / multi-session) |
-| [`docs/architecture_spec.md`](./docs/architecture_spec.md) | Architecture Spec | Formal spec (`v3.0`) with 10 architecture diagrams, DDL + RLS, ADRs, and Q&A |
-| [`AGENTS.md`](./AGENTS.md) & [`CLAUDE.md`](./CLAUDE.md) | Governance | Anti-Overfit & Hexagonal Architecture contract enforced by CI |
+| [`examples/minimal-domain-agent/`](./examples/minimal-domain-agent/) | Custom `MemoryPort` adapter + declarative `ToolDefinition` (`bound_params`, `omitted_params`, `untrusted_output`) | `uv run uvicorn --app-dir examples/minimal-domain-agent app:asgi_app --port 8090` |
+| [`examples/enterprise-platform/`](./examples/enterprise-platform/) | Full 9-container enterprise stack: SSO/AAA, PG RLS, MinIO, Redis, Landlock Sandbox, A2A, MCP, React 18 UI, Locust 1,000-user loadtest | `make docker-up` → http://localhost:8080 |
 
 ---
 
-## 3. Quick Start
+## 4. Development & Verification Gate
 
-All Python dependencies are isolated inside this repo's `.venv/` managed by `uv` (zero global host pollution).
-
-### Run the Full Reference Stack (Docker Compose — 9 Containers)
+All dependencies live strictly inside `.venv/` managed by `uv` (zero global host pollution):
 
 ```bash
-cp .env.example .env
-docker compose up -d --build
-# Open http://localhost:8080 in your browser
-```
-
-### Run Local Development & Verification Gate
-
-```bash
-# Sync isolated Python 3.12 workspace environment
-uv sync --all-packages --all-extras
+# Sync SDK + example workspace packages + dev tools
+make setup
 
 # Lint & format check
 uv run ruff check .
 uv run ruff format --check .
 
 # Anti-Overfit & Hexagonal boundary audit (18 checks)
-uv run pytest packages/enterprise-agent-harness/tests/test_generalization_audit.py -v
+uv run pytest tests/test_generalization_audit.py -v
 
-# Full unit + integration + security regression suite (1,275+ tests)
+# Full Python unit + integration + security regression suite (1,275+ tests)
 uv run pytest -q
 
-# Live Docker E2E suite (6/6 tests including real Linux Landlock & PostgreSQL RLS)
-RUN_DOCKER_E2E=1 uv run pytest tests/test_docker_e2e.py -vv
+# Full 9-container Docker stack + live E2E (real Linux Landlock & PostgreSQL RLS)
+make docker-up
+make docker-e2e
 ```
-
-### Demo Personas (Dev Mode)
-
-| Persona | Bearer Token | Capabilities |
-| :--- | :--- | :--- |
-| **Alice** | `token-alice` | Full Access (`finance_agent`, `hr_agent`, `ops_agent`, `ag-chart`, `ag-grid`, TKMS) |
-| **Bob** | `token-bob` | Finance Only (`finance_agent`, `ag-chart`, `ag-grid`, TKMS — blocked from `hr_agent`) |
-| **Carol** | `token-carol` | Restricted (no Domain Agents, `ag-grid` only) |

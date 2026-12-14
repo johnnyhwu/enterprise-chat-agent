@@ -12,7 +12,6 @@ resolution-markers = [
 members = [
     "backend-bff",
     "enterprise-agent-harness",
-    "enterprise-chat-agent-workspace",
     "main-agent-service",
     "sandbox-executor",
 ]
@@ -180,7 +179,7 @@ wheels = [
 [[package]]
 name = "backend-bff"
 version = "0.1.0"
-source = { editable = "services/backend-bff" }
+source = { editable = "examples/enterprise-platform/services/backend-bff" }
 dependencies = [
     { name = "enterprise-agent-harness", extra = ["durable", "multimodal"] },
     { name = "fastapi" },
@@ -191,7 +190,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "enterprise-agent-harness", extras = ["multimodal", "durable"], editable = "packages/enterprise-agent-harness" },
+    { name = "enterprise-agent-harness", extras = ["multimodal", "durable"], editable = "." },
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "httpx", specifier = ">=0.27.2" },
     { name = "python-multipart", specifier = ">=0.0.12" },
@@ -757,8 +756,8 @@ wheels = [
 
 [[package]]
 name = "enterprise-agent-harness"
-version = "0.4.1"
-source = { editable = "packages/enterprise-agent-harness" }
+version = "0.5.0"
+source = { editable = "." }
 dependencies = [
     { name = "asyncpg" },
     { name = "fastapi" },
@@ -787,6 +786,17 @@ multimodal = [
     { name = "pymupdf4llm" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "asgi-lifespan" },
+    { name = "httpx" },
+    { name = "locust" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+    { name = "ruff" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "asyncpg", specifier = ">=0.30.0" },
@@ -810,36 +820,6 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32.0" },
 ]
 provides-extras = ["multimodal", "durable"]
-
-[[package]]
-name = "enterprise-chat-agent-workspace"
-version = "0.1.0"
-source = { virtual = "." }
-dependencies = [
-    { name = "backend-bff" },
-    { name = "enterprise-agent-harness", extra = ["durable", "multimodal"] },
-    { name = "main-agent-service" },
-    { name = "sandbox-executor" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "asgi-lifespan" },
-    { name = "httpx" },
-    { name = "locust" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-cov" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "backend-bff", editable = "services/backend-bff" },
-    { name = "enterprise-agent-harness", extras = ["multimodal", "durable"], editable = "packages/enterprise-agent-harness" },
-    { name = "main-agent-service", editable = "services/main-agent-service" },
-    { name = "sandbox-executor", editable = "services/sandbox-executor" },
-]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1466,7 +1446,7 @@ wheels = [
 [[package]]
 name = "main-agent-service"
 version = "0.1.0"
-source = { editable = "services/main-agent-service" }
+source = { editable = "examples/enterprise-platform/services/main-agent-service" }
 dependencies = [
     { name = "enterprise-agent-harness", extra = ["durable", "multimodal"] },
     { name = "fastapi" },
@@ -1476,7 +1456,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "enterprise-agent-harness", extras = ["multimodal", "durable"], editable = "packages/enterprise-agent-harness" },
+    { name = "enterprise-agent-harness", extras = ["multimodal", "durable"], editable = "." },
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "httpx", specifier = ">=0.27.2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32.0" },
@@ -2720,7 +2700,7 @@ wheels = [
 [[package]]
 name = "sandbox-executor"
 version = "0.1.0"
-source = { editable = "services/sandbox-executor" }
+source = { editable = "examples/enterprise-platform/services/sandbox-executor" }
 dependencies = [
     { name = "fastapi" },
     { name = "pydantic" },

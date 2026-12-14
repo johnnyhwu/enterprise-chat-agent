@@ -1,0 +1,193 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: enterprise-chat-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-enterprise_chat}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-enterprise_chat_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-enterprise_chat}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../../migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-enterprise_chat} -d ${POSTGRES_DB:-enterprise_chat}"]
+      interval: 3s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: enterprise-chat-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: enterprise-chat-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+
+  mcp-server:
+    build:
+      context: services/mcp-server
+      dockerfile: Dockerfile
+    container_name: enterprise-chat-mcp
+    ports:
+      - "${MCP_PORT:-8085}:8085"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8085/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  domain-agent:
+    build:
+      context: ../..
+      dockerfile: examples/enterprise-platform/services/domain-agent/Dockerfile
+    container_name: enterprise-chat-domain-agent
+    environment:
+      DOMAIN_AGENT_NAME: finance_agent
+    ports:
+      - "${DOMAIN_AGENT_PORT:-8084}:8084"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8084/.well-known/agent.json')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  sandbox-executor:
+    build:
+      context: services/sandbox-executor
+      dockerfile: Dockerfile
+    container_name: enterprise-chat-sandbox-executor
+    environment:
+      SANDBOX_SHARED_TOKEN: ${SANDBOX_SHARED_TOKEN:-docker-sandbox-secret}
+      SANDBOX_REQUIRE_LANDLOCK: ${SANDBOX_REQUIRE_LANDLOCK:-0}
+    ports:
+      - "${SANDBOX_PORT:-8003}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  main-agent:
+    build:
+      context: ../..
+      dockerfile: examples/enterprise-platform/services/main-agent-service/Dockerfile
+    container_name: enterprise-chat-main-agent
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_started
+      sandbox-executor:
+        condition: service_healthy
+      domain-agent:
+        condition: service_healthy
+      mcp-server:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://enterprise_chat_app:enterprise_chat_app_pass@postgres:5432/enterprise_chat
+      REDIS_URL: redis://redis:6379/0
+      REALTIME_BUS_MODE: ${REALTIME_BUS_MODE:-redis}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_BUCKET: enterprise-chat-artifacts
+      MINIO_SECURE: "false"
+      # LLM Configuration: mock | litellm | openrouter
+      LLM_MODE: ${LLM_MODE:-mock}
+      LITELLM_BASE_URL: ${LITELLM_BASE_URL:-http://litellm:4000/v1}
+      LITELLM_API_KEY: ${LITELLM_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-openai/gpt-4o-mini}
+      LLM_CONTEXT_WINDOW: ${LLM_CONTEXT_WINDOW:-128000}
+      SANDBOX_MODE: http
+      SANDBOX_URL: http://sandbox-executor:8080
+      SANDBOX_SHARED_TOKEN: ${SANDBOX_SHARED_TOKEN:-docker-sandbox-secret}
+      A2A_MODE: ${A2A_MODE:-mock}
+      FINANCE_AGENT_URL: http://domain-agent:8084/a2a
+    ports:
+      - "${MAIN_AGENT_PORT:-8002}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend-bff:
+    build:
+      context: ../..
+      dockerfile: examples/enterprise-platform/services/backend-bff/Dockerfile
+    container_name: enterprise-chat-backend-bff
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_started
+      main-agent:
+        condition: service_healthy
+    environment:
+      BFF_DISPATCH_MODE: http
+      MAIN_AGENT_URL: http://main-agent:8080
+      BFF_STORAGE: postgres
+      DATABASE_URL: postgresql://enterprise_chat_app:enterprise_chat_app_pass@postgres:5432/enterprise_chat
+      REDIS_URL: redis://redis:6379/0
+      REALTIME_BUS_MODE: ${REALTIME_BUS_MODE:-redis}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_BUCKET: enterprise-chat-artifacts
+      MINIO_SECURE: "false"
+      BFF_ALLOW_DEMO_TOKENS: "true"
+      BFF_SERVE_UI: "true"
+    ports:
+      - "${BFF_PORT:-8001}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web-ui:
+    build:
+      context: web-ui
+      dockerfile: Dockerfile
+    container_name: enterprise-chat-ui
+    depends_on:
+      backend-bff:
+        condition: service_healthy
+    ports:
+      - "${UI_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:

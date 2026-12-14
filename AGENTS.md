@@ -7,12 +7,12 @@
 
 ## 1. The #1 Rule: Zero Core Overfitting (Anti-Overfit First)
 
-`packages/enterprise-agent-harness` is a **general-purpose, reusable Python SDK** shared across Main Agent and all department Domain Agents. The single biggest risk in long-lived agent codebases is **gradual Core overfitting**—sneaking business-specific `if/else` logic into `domain/`, `ports/`, `application/`, or `tools/`.
+`src/agent_harness` (`enterprise-agent-harness`) is a **general-purpose, reusable Python SDK** shared across Main Agent and all department Domain Agents. The single biggest risk in long-lived agent codebases is **gradual Core overfitting**—sneaking business-specific `if/else` logic into `domain/`, `ports/`, `application/`, or `tools/`.
 
 ### Mandatory Decision Tree Before Touching Core Harness
-Before editing ANY file under `packages/enterprise-agent-harness/src/agent_harness/{domain,ports,application,tools}/`, ask:
+Before editing ANY file under `src/agent_harness/{domain,ports,application,tools}/`, ask:
 
-1. **Can this be a Plugin (`Hook` + `Tool` + `TurnPlanner`) in `services/main-agent-service/src/main_agent_service/plugins/`?**
+1. **Can this be a Plugin (`Hook` + `Tool` + `TurnPlanner`) in `examples/enterprise-platform/services/main-agent-service/src/main_agent_service/plugins/`?**
    - If YES → **DO NOT touch Core.** Implement it as an external plugin.
 2. **Can this be expressed as a declarative capability on `ToolDefinition`, `HookResult`, or `TurnPlan`?**
    - Example (GOOD): `ToolDefinition(..., untrusted_output=True, side_effect=ToolSideEffect.NON_IDEMPOTENT_WRITE, allowed_run_modes=frozenset({"background"}))`
@@ -22,7 +22,7 @@ Before editing ANY file under `packages/enterprise-agent-harness/src/agent_harne
    - Example (FORBIDDEN): Hardcoding vendor/business logic inside `ContextAssembler` or `AlwaysOnWorker`.
 
 ### Hard Forbidden Patterns in Core Harness (Enforced by `test_generalization_audit.py`)
-- **NEVER** reference department/product/plugin names (`tkms`, `jev`, `finance_agent`, `hr_agent`, `ops_agent`, `wiki_agent`, `ag_chart`, `ag_grid`, `docling`, etc.) anywhere in `packages/enterprise-agent-harness/src/agent_harness/`.
+- **NEVER** reference department/product/plugin names (`tkms`, `jev`, `finance_agent`, `hr_agent`, `ops_agent`, `wiki_agent`, `ag_chart`, `ag_grid`, `docling`, etc.) anywhere in `src/agent_harness/`.
 - **NEVER** add feature-specific fields (e.g., `guardrail_summary`, `tkms_spaces`) to `TurnOrchestrator`, `ContextAssembler`, or `SessionNode`. Use generic mechanisms (`HookResult.short_circuit(..., context_summary=..., redacted_input=...)`, `TurnPlan`, `TurnMetadata`).
 - **NEVER** import concrete infrastructure or adapter libraries inside `domain/`, `ports/`, `application/`, or `tools/`.
 
@@ -78,7 +78,7 @@ If a diff adds `import fastapi`, `import asyncpg`, `import minio`, `import redis
 
 - **NEVER install global system Python/Node packages on the host.**
 - Python: **3.12+**, managed strictly inside `.venv/` via `uv` (`uv run ...` or `.venv/bin/...`).
-- UI (`enterprise-chat-ui/`): Node 20 / Vite / Vitest runs cleanly inside Docker or project-local `node_modules`.
+- UI (`examples/enterprise-platform/web-ui/`): Node 20 / Vite / Vitest runs cleanly inside Docker or project-local `node_modules`.
 - Modern Python typing only: `list[...]`, `X | None`, `Protocol`, `StrEnum`, `@dataclass(frozen=True)`, Pydantic v2.
 
 ---
@@ -92,19 +92,19 @@ When starting any non-trivial task in this repository:
 3. **Implement Minimal, Clean Diff**: Keep functions small, typed, and fail-closed.
 4. **Add Regression Tests**:
    - Every bug fix MUST include a regression test that fails without the fix and passes with it.
-   - Every new Core capability MUST preserve or extend `packages/enterprise-agent-harness/tests/test_generalization_audit.py`.
+   - Every new Core capability MUST preserve or extend `tests/test_generalization_audit.py`.
    - Every new store/endpoint MUST include a cross-tenant isolation test (User A cannot read/write/trigger User B's data).
 5. **Run the Full Verification Gate (ALL must pass before finishing)**:
    ```bash
    uv run ruff check .
    uv run ruff format --check .
-   uv run pytest packages/enterprise-agent-harness/tests/test_generalization_audit.py -v
+   uv run pytest tests/test_generalization_audit.py -v
    uv run pytest -q
    ```
    - If you modified Dockerfiles, migrations, BFF/Main Agent/Sandbox/UI integration, also verify:
      ```bash
-     docker compose up -d --build
-     RUN_DOCKER_E2E=1 uv run pytest tests/test_docker_e2e.py -vv
+     docker compose -f examples/enterprise-platform/docker-compose.yml up -d --build
+     RUN_DOCKER_E2E=1 uv run pytest examples/enterprise-platform/tests/test_docker_e2e.py -vv
      ```
 6. **Spec Alignment**: If you changed public APIs, DB schema, Ports, Hook semantics, or architectural decisions, update `docs/architecture_spec.md` (and add an ADR in `§18` if introducing a new trade-off) in the same PR.
 
