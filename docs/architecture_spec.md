@@ -126,7 +126,7 @@
 | 指標 | 現行交付成果 | 正文出處 |
 |---|---|---|
 | **已落地階段** | Phase 1（高併發無狀態核心＋多模態四車道）＋ Phase 2（Always-On 常駐代理＋DBOS `[durable]`） | [§17 路線圖與交付現況](#17-分階段實作里程碑mock-邊界與-1000-併發壓測驗收) |
-| **自動化測試** | `1,275 passed`（Python pytest）／`293`（UI Vitest）／`6/6` Live Docker E2E／`18 項`泛化斷言 | [§17.4 交付驗收儀表板](#174-交付驗收儀表板release-acceptance-checklist) |
+| **自動化測試** | `1,282 passed`（Python pytest）／`293`（UI Vitest）／`6/6` Live Docker E2E／`18 項`泛化斷言 | [§17.4 交付驗收儀表板](#174-交付驗收儀表板release-acceptance-checklist) |
 | **靜態品質** | `ruff check` + `ruff format --check` **0 errors** | [§17.4 交付驗收儀表板](#174-交付驗收儀表板release-acceptance-checklist) |
 | **資料模型** | **13 張** PostgreSQL 資料表，全面強制 `FORCE RLS` + `NOBYPASSRLS` | [§12.1 PostgreSQL 核心 Schema](#121-postgresql-核心-schema含-phase-2-資料表與-force-rls) |
 | **擴充介面** | **21 個 Outbound Ports**（含預留的 `EventTriagePort` 與 `TokenCipherPort`）＋ **3 個 Inbound UseCases** | [§4.3 核心 Ports 定義](#43-核心-outbound-ports-介面定義python-protocol-範例) |
@@ -620,6 +620,9 @@ asgi_app = app.to_a2a_asgi()  # 一鍵暴露 Google A2A Server 與 /.well-known/
    - 使用者僅調整 `tool_params`（如將 `tkms_spaces` 從 3 個縮減為 2 個，仍非空）時，System Prompt 與 Tool Schema **完全不變**，100% 保住 vLLM Prefix KV-Cache 命中率。
 5. **消費端翻譯官（`enterprise-chat-main-agent` 內的 `EnterpriseTurnPlanner`）**：
    - 所有業務選項（`tkms_spaces`, `disabled_agents`, `mode`, `require_exec_approval`, `response_style`）的 `if/else` 全部寫在 `enterprise-chat-main-agent` 內；未來新增 Jira、Confluence 或高管模式時，**`enterprise-chat-harness` 改動行數為 0**。
+6. **Path-Aware 自動能力與參數變更偵測（`runtime_delta.py`，v0.5.1）**：
+   - 為解決使用者中途在 UI 打開原本關閉的資料源／Domain Agent（或 AAA 中途調整權限）後，LLM 因自我一致性慣性沿用上一輪「不可用」回覆的問題，`ContextAssembler` 在 `prepare_prefix` 時沿當前分支 `active_path` 自動比對五個通用一等公民（`tools`、`agents`、`skills`、`tool_params`、`a2a_metadata`），完全跳過被 Cancel 或 Guardrail 攔截的未完成輪次。
+   - **零常態負擔與零 UI 汙染**：無變更時輸出 `None`（0 額外 token）；有變更時於 `USER` node 獨立鍵 `payload["runtime_update"]` 紀錄精簡的 `<runtime_update>` 區塊（原始 `payload["text"]` 維持乾淨），並自動排除 `omitted_params`、遮罩敏感鍵為 `<redacted>` 與截斷超長清單（list 上限 10 項、單值 200 字元）。
 
 > **具體輸入 → 輸出對照範例**：
 > ```text
@@ -778,6 +781,7 @@ Phase 1（`FullSnapshotMemoryAdapter`）與 Phase 2（`StructuredMemoryAdapter`�
 2. **增量結構化摘要**：摘要提示詞強制輸出固定區塊（`Goal`、`Constraints`、`Progress`、`Key Decisions`、`Active Artifacts`、`Next Steps`）與機械保留之 `## Anchor Index`；第二次壓縮時帶入前次 `<previous-summary>` 增量更新。
 3. **非破壞性落盤**：壓縮結果作為新的 `CompactionEntry` 節點 append 至 Session Tree（記錄 `first_kept_id`），原始歷史一字不刪。
 4. **壓縮容錯與拒絕中段自剪**：壓縮請求禁止模型發出 tool call，若遭遇 `length` 截斷則安全捨棄未完成尾行，絕不寫入殘缺摘要。同時明確拒絕中段上下文自剪（`dropContext`，即直接挖除對話中間數則舊訊息，見 [ADR-21](#18-附錄-a統一架構決策紀錄adr-01--adr-22)），避免挖除對話中段打爆後半段 Prompt Cache。
+5. **跨 Compaction 能力基準延續（v0.5.1）**：Compaction transcript 包含歷史 `USER` 節點的 `<runtime_update>`，且摘要 Prompt 明確要求以最新有效狀態為準、不保留已被推翻的「不可用」限制；`COMPACTION` 節點僅於隱藏的 `payload["capability_snapshot"]` 保存機器備援基準（絕不將靜態能力清單寫進 `summary` 文字），確保 Split-Turn 壓縮零重複且壓縮後的後續輪次依然能精準計算 Diff。
 
 ### 9.5 可見性驗證 Read-Dedup 機制（借鏡 NanoBot `FileStateStore`）
 

@@ -73,6 +73,13 @@ from agent_harness.application.media_policy import (
     apply_media_policy,
     replay_user_image_latches,
 )
+from agent_harness.application.runtime_delta import (
+    RUNTIME_UPDATE_KEY,
+    CapabilitySnapshot,
+    build_capability_snapshot,
+    compute_runtime_update,
+    find_previous_snapshot,
+)
 from agent_harness.domain.auth import AuthContext
 from agent_harness.domain.llm import (
     IMAGE_REFS_KEY,
@@ -172,6 +179,8 @@ class FrozenPrefix:
     memory_snapshot: str
     fingerprint: str
     memory_from_tree: bool  # False → caller must persist ``frozen_context()`` on the session
+    capability_snapshot: CapabilitySnapshot | None = None
+    runtime_update: str | None = None
 
     def frozen_context(self) -> dict[str, Any]:
         return {"memory_snapshot": self.memory_snapshot, "fingerprint": self.fingerprint}
@@ -312,9 +321,11 @@ def nodes_to_messages(
             start_seen = True
             turn_marker.append(len(messages))  # type: ignore[union-attr]
         if node.node_type is NodeType.USER:
-            messages.append(
-                LLMMessage(MessageRole.USER, str(p.get("text", "")), images=node_images(node))
-            )
+            content = str(p.get("text", ""))
+            update = p.get(RUNTIME_UPDATE_KEY)
+            if isinstance(update, str) and update.strip():
+                content = f"{content}\n\n{update.strip()}" if content else update.strip()
+            messages.append(LLMMessage(MessageRole.USER, content, images=node_images(node)))
         elif node.node_type is NodeType.ASSISTANT:
             if is_aborted_assistant(node):
                 continue  # aborted turns never pollute later requests
@@ -477,21 +488,39 @@ class ContextAssembler:
         leaf_id: str | None = None,
         prompt_fragments: Iterable[tuple[str, str]] = (),
         hidden_tool_params: Mapping[str, Collection[str]] | None = None,
+        tool_params: Mapping[str, Mapping[str, Any]] | None = None,
+        a2a_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+        omitted_tool_params: Mapping[str, Collection[str]] | None = None,
     ) -> FrozenPrefix:
         """Freeze the prefix for a turn (memory read from the tree when present)."""
+        skill_list = tuple(skills)
+        tool_list = tuple(tools)
         path = await self._sessions.get_active_path(auth, session_id, leaf_id)
         snapshot = frozen_memory_from_path(path)
         from_tree = snapshot is not None
         if snapshot is None:
             snapshot = await self._memory.load_session_snapshot(auth) if self._memory else ""
-        return self.render_prefix(
+        prefix = self.render_prefix(
             auth,
             memory_snapshot=snapshot,
-            skills=skills,
-            tools=tools,
+            skills=skill_list,
+            tools=tool_list,
             memory_from_tree=from_tree,
             prompt_fragments=prompt_fragments,
             hidden_tool_params=hidden_tool_params,
+        )
+        curr_cap = build_capability_snapshot(
+            tools=(t.name for t in tool_list),
+            agents=(a.name for a in auth.capabilities.domain_agents),
+            skills=(name for name, _ in effective_skill_digest(auth, skill_list)),
+            tool_params=tool_params,
+            a2a_metadata=a2a_metadata,
+            omitted_tool_params=omitted_tool_params,
+        )
+        prev_cap = find_previous_snapshot(path)
+        runtime_update = compute_runtime_update(prev_cap, curr_cap)
+        return dataclasses.replace(
+            prefix, capability_snapshot=curr_cap, runtime_update=runtime_update
         )
 
     # ------------------------------------------------------------------ assembly
@@ -607,6 +636,9 @@ class ContextAssembler:
             return 0
         total = 4 + self._count(str(p.get("text", "")))
         if node.node_type is NodeType.USER:
+            update = p.get(RUNTIME_UPDATE_KEY)
+            if isinstance(update, str) and update.strip():
+                total += self._count(update.strip())
             total += len(node_images(node)) * self._media.image_token_estimate
         for c in _tool_calls(p):
             total += self._count(c.tool_name) + self._count(

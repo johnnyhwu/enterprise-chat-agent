@@ -49,6 +49,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from agent_harness.adapters.outbound._common import estimate_tokens_for_text, require_auth
+from agent_harness.application.runtime_delta import (
+    CAPABILITY_SNAPSHOT_KEY,
+    RUNTIME_UPDATE_KEY,
+    latest_snapshot_in_nodes,
+)
 from agent_harness.domain.auth import AuthContext
 from agent_harness.domain.errors import ValidationError
 from agent_harness.domain.llm import (
@@ -94,6 +99,9 @@ SUMMARY_SYSTEM_PROMPT = (
     + ", ".join(f"'## {s}'" for s in SUMMARY_SECTIONS)
     + ". Be factual and concise; keep file paths, numbers, ids and user constraints verbatim. "
     "If <previous-summary> is given, update it incrementally instead of starting over. "
+    "<runtime_update> blocks mark mid-session changes to enabled tools, domain agents, skills, "
+    "or parameters; reflect the latest active state and do not carry superseded unavailability "
+    "statements forward as active constraints. "
     "Do not call tools."
 )
 
@@ -398,6 +406,11 @@ class NonDestructiveCompactionAdapter:
             payload["forced_split"] = True
         if rejected:
             payload["summary_rejected"] = rejected
+        cap_snap = latest_snapshot_in_nodes(
+            to_summarize, fallback=prior.get(CAPABILITY_SNAPSHOT_KEY)
+        )
+        if cap_snap is not None:
+            payload[CAPABILITY_SNAPSHOT_KEY] = cap_snap
         return SessionNode(
             session_id=session_id,
             node_type=NodeType.COMPACTION,
@@ -513,6 +526,10 @@ class NonDestructiveCompactionAdapter:
                     for c in node_tool_calls(node)
                 )
                 lines.append(f"[assistant] {text}" + (f" [calls: {calls}]" if calls else ""))
+            elif node.node_type is NodeType.USER:
+                update = (node.payload or {}).get(RUNTIME_UPDATE_KEY)
+                suffix = f"\n{update.strip()}" if isinstance(update, str) and update.strip() else ""
+                lines.append(f"[user] {text}{images}{suffix}")
             else:
                 lines.append(f"[{node.node_type.value}] {text}{images}")
         transcript = "\n".join(lines)

@@ -80,6 +80,7 @@ from agent_harness.application.resilience import (
     RunawayStreamWatch,
     redact_secrets,
 )
+from agent_harness.application.runtime_delta import CAPABILITY_SNAPSHOT_KEY, RUNTIME_UPDATE_KEY
 from agent_harness.application.tool_dispatcher import (
     SKIPPED_FOR_HITL,
     DispatchResult,
@@ -740,6 +741,10 @@ class TurnOrchestrator:
                 payload[IMAGE_REFS_KEY] = image_refs  # byte-free refs, never base64
             if not prefix.memory_from_tree:
                 payload[FROZEN_CONTEXT_KEY] = prefix.frozen_context()
+            if prefix.capability_snapshot is not None:
+                payload[CAPABILITY_SNAPSHOT_KEY] = prefix.capability_snapshot.to_dict()
+            if prefix.runtime_update:
+                payload[RUNTIME_UPDATE_KEY] = prefix.runtime_update
             user_node = await self._append(auth, session_id, parent, NodeType.USER, payload)
             st = _TurnState(
                 auth,
@@ -916,6 +921,9 @@ class TurnOrchestrator:
             for t in enabled
             if plan.params_for_tool(t.name)
         }
+        omitted_tool_params = {
+            t.name: t.definition.omitted_params for t in enabled if t.definition.omitted_params
+        }
         return await self._assembler.prepare_prefix(
             auth,
             session_id,
@@ -924,6 +932,9 @@ class TurnOrchestrator:
             leaf_id=leaf,
             prompt_fragments=fragments,
             hidden_tool_params=hidden_tool_params,
+            tool_params=plan.tool_params,
+            a2a_metadata=plan.a2a_metadata,
+            omitted_tool_params=omitted_tool_params,
         )
 
     async def _restore_state(self, auth: AuthContext, ckpt: TurnCheckpoint) -> _TurnState:
