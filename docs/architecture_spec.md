@@ -126,7 +126,7 @@
 | 指標 | 現行交付成果 | 正文出處 |
 |---|---|---|
 | **已落地階段** | Phase 1（高併發無狀態核心＋多模態四車道）＋ Phase 2（Always-On 常駐代理＋DBOS `[durable]`） | [§17 路線圖與交付現況](#17-分階段實作里程碑mock-邊界與-1000-併發壓測驗收) |
-| **自動化測試** | `1,208 passed`（Python pytest）／`293`（UI Vitest）／`6/6` Live Docker E2E／`18 項`泛化斷言 | [§17.4 交付驗收儀表板](#174-交付驗收儀表板release-acceptance-checklist) |
+| **自動化測試** | `1,275 passed`（Python pytest）／`293`（UI Vitest）／`6/6` Live Docker E2E／`18 項`泛化斷言 | [§17.4 交付驗收儀表板](#174-交付驗收儀表板release-acceptance-checklist) |
 | **靜態品質** | `ruff check` + `ruff format --check` **0 errors** | [§17.4 交付驗收儀表板](#174-交付驗收儀表板release-acceptance-checklist) |
 | **資料模型** | **13 張** PostgreSQL 資料表，全面強制 `FORCE RLS` + `NOBYPASSRLS` | [§12.1 PostgreSQL 核心 Schema](#121-postgresql-核心-schema含-phase-2-資料表與-force-rls) |
 | **擴充介面** | **21 個 Outbound Ports**（含預留的 `EventTriagePort` 與 `TokenCipherPort`）＋ **3 個 Inbound UseCases** | [§4.3 核心 Ports 定義](#43-核心-outbound-ports-介面定義python-protocol-範例) |
@@ -846,6 +846,8 @@ side_effect: Literal["read_only", "idempotent_write", "non_idempotent_write"] = 
 | **`idempotent_write`** | 支援冪等鍵的外部 API、寫入指定 Key 的狀態（如 `notify_user`） | Harness 自動注入確定性 `idempotency_key = sha256(turn_id:step:tool_call_id)`，重播時安全重試。 |
 | **`non_idempotent_write`** | 寄送郵件、退款、不可逆外部寫入 | 採**兩階段日誌（`tool_dispatched` → `tool_completed`）**。若 Pod 在發出呼叫後、收到回應前當機，重播時**絕對禁止自動重打**，而是確定性回傳訊息給 LLM：「此具副作用的呼叫在中途發生中斷，可能已執行成功，請先查詢現況確認再決定後續動作。」 |
 
+- **宣告式參數隱藏與強制綁定（`omitted_params` / `bound_params`，v0.5 加固）**：`ToolDefinition` 支援宣告 `omitted_params`（從 LLM Schema 抹除且執行期一律剔除）與 `bound_params`（從 LLM Schema 抹除且執行期強制注入，禁止攜帶身份鍵）。`ContextAssembler` 透過 `ToolDefinition.llm_parameters_schema(extra_hidden)` 在組裝 prefix 時一併隱藏 `TurnPlan.tool_params` 當輪已綁定的參數，而 `ToolDispatcher` 在 `PreToolHook` 前後皆強制重申，杜絕模型或 Hook 竄改受控參數。
+
 ### 10.3 Layered Skill Registry（徹底消滅 Workspace 同步與版本衝突）
 
 - **完全移除本地 PVC 檔案複製**：所有 Skill 改存 PostgreSQL（`skills` 表）與 MinIO（附帶 Python scripts）。
@@ -1335,6 +1337,7 @@ CREATE POLICY rls_agent_timers ON agent_timers
 3. **前端正式環境 Fail-Closed `readToken()`（`enterprise-chat-ui/src/api/client.ts`）**：當 `localStorage` 不可用或未存 Token 時，在正式環境（`VITE_ENABLE_DEV_IDENTITIES=false`）下 fallback 一律回傳空字串（視為未登入），絕不會靜默降級登入成測試帳號。
 4. **Nginx SSE `access_log off`（`enterprise-chat-ui/nginx.conf`）**：由於瀏覽器原生 `EventSource` API 無法自訂 `Authorization` Header，SSE 連線的 SSO Token 必須透過 `?token=` query string 傳遞；Nginx 針對 `/api/v1/sessions/.../stream` 強制設定 `access_log off`，避免使用者 Token 原文被寫入伺服器存取日誌。
 5. **每條 SSE 有界佇列防 OOM 背壓（`fastapi_sse.py`）**：每條 SSE 連線使用有界佇列 `asyncio.Queue(maxsize=2_000)`，防止慢速或半斷線客戶端造成伺服器記憶體無限成長。
+6. **Sandbox 啟動活體 Landlock 自檢與 FIFO 防護（`services/sandbox-executor/`，v0.5 加固）**：啟動時（`SANDBOX_VERIFY_LANDLOCK=true`，預設開啟）透過 `landlock.verify_enforcement()` 實際啟動 `_launcher` 子行程，驗證「允許目錄內可讀寫」且「目錄外 `canary.txt` 必遭 `PermissionError` 拒絕」；若 `SANDBOX_REQUIRE_LANDLOCK=true` 且自檢失敗直接拒絕啟動（Fail-Closed），若為開發模式則降級並讓 `/health` 誠實回報 `ephemeral_subprocess`。輸出檔案讀回同時啟用 `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` 與 `fstat(S_ISREG)`，消除 `lstat` → `open` 之間被抽換成 FIFO 造成主行程卡死的 TOCTOU 風險。
 
 ---
 
@@ -1345,7 +1348,7 @@ CREATE POLICY rls_agent_timers ON agent_timers
    - **背景執行標記（Phase 2）**：所有 Telemetry Span 自動附帶 `trigger_source`（統一 5 種來源：`ui | cron | follow_up | hitl | webhook`）與 `timer_id`。例：月底發現 GPU 用量異常暴增時，直接以 `trigger_source=cron` 篩選即可快速查出是哪個 `timer_id` 的週報排程在每次喚醒時跑了 25 步，便於跨部門成本分帳與排程除錯。
 2. **分層限流責任切分**：
    - **Global GPU / Token / RPM 限流**：交由 **LiteLLM Proxy + vLLM** 統一治理與儀表板記帳。
-   - **Per-User 併發與容錯（Backend / Harness）**：限制單一使用者最多同時 3–5 個並行 Turn；當 LiteLLM 回應 `429 / 503` 時，Harness 依 `ErrorClassifier` 與 `Retry-After` 執行 **Exponential Backoff + Jitter** 自動重試（最多 3 次，計費 `quota_exhausted` 不重試；**Jitter** 是在每次退避等待時間加入少量隨機延遲，避免 1,000 個失敗請求在同一毫秒齊發重試造成「驚群效應」，與 §6.1 的 Half-Open 單飛鎖出於相同考量），並推送 `status_notice` SSE 事件告知 UI「系統繁忙，排隊重試中」，避免直接報錯。
+   - **Per-Pod 互動／背景併發隔離與 Per-User 上限（`RunConcurrencyGuard`，v0.5 加固）**：`TurnService` 與 `AlwaysOnWorker` 共用單一 Pod 級 `RunConcurrencyGuard`（環境變數：`MAX_TOTAL_RUNS=64`、`RESERVED_INTERACTIVE_RUNS=32`、`MAX_INTERACTIVE_PER_USER=5`、`MAX_BACKGROUND_PER_USER=2`）。背景排程最多僅能使用 `MAX_TOTAL_RUNS - RESERVED_INTERACTIVE_RUNS` 個槽位，確保尖峰時段大量 Cron/Timer 絕不會餓死即時 UI 對話。互動請求超限立即回傳 **HTTP `429 Too Many Requests` + `Retry-After`**（不影響其他租戶）；背景任務遇滿載則短暫等待後優雅延後（保留 Inbox `pending` 且不提前推進 one-shot timer）；HITL 暫停、例外或取消皆於 `finally` 立即釋放槽位。當 LiteLLM 回應 `429 / 503` 時，Harness 另依 `ErrorClassifier` 與 `Retry-After` 執行 **Exponential Backoff + Jitter** 自動重試（最多 3 次，計費 `quota_exhausted` 不重試），並推送 `status_notice` SSE 事件告知 UI。
 3. **基礎設施高可用降級矩陣**：
    - **物件儲存**：`MinioWithPgFallbackAdapter` — MinIO 異常或超時自動降級寫入 PG `artifact_blobs`（上限 10MB）並發維運告警。
    - **即時總線**：`RedisBusAdapter` ↔ `PostgresBusAdapter` — Redis Pub/Sub 或 Streams 受限時透過環境變數無痛切換至 PostgreSQL `LISTEN/NOTIFY` + `turn_events`。

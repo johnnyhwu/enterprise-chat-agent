@@ -712,6 +712,13 @@ class ToolDispatcher:
                 "tool arguments must not contain identity fields "
                 f"({', '.join(sorted(set(bad)))}); identity comes from the authenticated session",
             )
+        if tool.definition.omitted_params or tool.definition.bound_params:
+            cleaned_args = {
+                k: v for k, v in args.items() if k not in tool.definition.omitted_params
+            }
+            if tool.definition.bound_params:
+                cleaned_args.update(tool.definition.bound_params)
+            args = cleaned_args
 
         # -- Side-effect replay safety (spec §21.3)
         side_effect = tool.definition.side_effect
@@ -763,6 +770,13 @@ class ToolDispatcher:
         args = pre.payload.get("arguments", args)
         if not isinstance(args, Mapping) or find_identity_args(args):
             return self._error(call, "a hook produced invalid or identity-bearing arguments")
+        if tool.definition.omitted_params or tool.definition.bound_params:
+            cleaned_args = {
+                k: v for k, v in args.items() if k not in tool.definition.omitted_params
+            }
+            if tool.definition.bound_params:
+                cleaned_args.update(tool.definition.bound_params)
+            args = cleaned_args
 
         # -- execute
         try:

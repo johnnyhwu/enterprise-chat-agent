@@ -18,6 +18,7 @@ import logging
 from collections import OrderedDict
 from dataclasses import dataclass
 
+from agent_harness.application.concurrency import RunConcurrencyGuard, RunPermit
 from agent_harness.application.orchestrator import (
     HitlDecision,
     TurnOrchestrator,
@@ -67,6 +68,7 @@ class TurnService:
         *,
         auto_create_sessions: bool = False,
         max_tracked_results: int = 1_000,
+        concurrency: RunConcurrencyGuard | None = None,
     ) -> None:
         self._orch = orchestrator
         self._sessions = sessions
@@ -75,6 +77,7 @@ class TurnService:
         self._auto_create = auto_create_sessions
         self._max_tracked = max_tracked_results
         self._tracked: OrderedDict[str, _Tracked] = OrderedDict()
+        self._concurrency = concurrency
 
     @property
     def orchestrator(self) -> TurnOrchestrator:
@@ -100,6 +103,7 @@ class TurnService:
         if command.parent_node_id is not None:
             await self._sessions.get_node(auth, command.session_id, command.parent_node_id)
         tid = turn_id or new_id()
+        permit = self._admit(auth)
         self._launch(
             auth,
             command.session_id,
@@ -114,6 +118,7 @@ class TurnService:
                 client_options=client_options,
                 fork_from_root=command.fork_from_root,
             ),
+            permit=permit,
         )
         return TurnAccepted(command.session_id, tid)
 
@@ -124,7 +129,10 @@ class TurnService:
             return None
         if self.is_running(latest.turn_id):
             raise ConcurrencyConflictError("this turn is still running on this worker")
-        self._launch(auth, session_id, latest.turn_id, self._resume(auth, session_id))
+        permit = self._admit(auth)
+        self._launch(
+            auth, session_id, latest.turn_id, self._resume(auth, session_id), permit=permit
+        )
         return TurnAccepted(session_id, latest.turn_id)
 
     async def submit_hitl_response(
@@ -149,11 +157,13 @@ class TurnService:
         session = await self._sessions.get_session(auth, session_id)
         if session.status is not TurnStatus.WAITING_HITL or session.active_turn_id != turn_id:
             raise InvalidStateTransitionError("this turn is not waiting for user input")
+        permit = self._admit(auth)
         self._launch(
             auth,
             session_id,
             turn_id,
             self._orch.submit_hitl_response(auth, session_id, turn_id, choice, decision=decision),
+            permit=permit,
         )
         return TurnAccepted(session_id, turn_id)
 
@@ -228,14 +238,54 @@ class TurnService:
             raise InvalidStateTransitionError("there is no interrupted turn to resume")
         return result
 
-    def _launch(self, auth: AuthContext, session_id: str, turn_id: str, coro) -> None:
-        task = asyncio.ensure_future(self._guard(auth, session_id, turn_id, coro))
+    def _admit(self, auth: AuthContext) -> RunPermit | None:
+        """Interactive admission control; raises ``RateLimitExceededError`` when saturated.
+
+        Called after every pre-flight check (so a rejected request never consumes a slot)
+        and before the run coroutine is created.
+        """
+        if self._concurrency is None:
+            return None
+        return self._concurrency.try_acquire_interactive(auth.user_id)
+
+    def _launch(
+        self,
+        auth: AuthContext,
+        session_id: str,
+        turn_id: str,
+        coro,
+        *,
+        permit: RunPermit | None = None,
+    ) -> None:
+        try:
+            task = asyncio.ensure_future(self._guard(auth, session_id, turn_id, coro, permit))
+        except BaseException:
+            coro.close()
+            if permit is not None:
+                permit.release()
+            raise
+
+        def _on_done(_task: asyncio.Task[TurnResult]) -> None:
+            # a task cancelled before its first step never ran ``_guard``'s ``finally``:
+            # release its slot here and close the never-started run coroutine
+            coro.close()
+            if permit is not None:
+                permit.release()
+
+        task.add_done_callback(_on_done)
         task.add_done_callback(_retrieve)
         self._tracked[turn_id] = _Tracked(auth.user_id, session_id, task)
         self._tracked.move_to_end(turn_id)
         self._evict()
 
-    async def _guard(self, auth: AuthContext, session_id: str, turn_id: str, coro) -> TurnResult:
+    async def _guard(
+        self,
+        auth: AuthContext,
+        session_id: str,
+        turn_id: str,
+        coro,
+        permit: RunPermit | None = None,
+    ) -> TurnResult:
         try:
             return await coro
         except asyncio.CancelledError:
@@ -244,6 +294,10 @@ class TurnService:
             logger.warning("background turn %s failed before streaming: %r", turn_id, exc)
             await self._emit_failure(auth, session_id, turn_id, exc)
             raise
+        finally:
+            # a run parked in WAITING_HITL returns here too: the answer re-admits it
+            if permit is not None:
+                permit.release()
 
     async def _emit_failure(
         self, auth: AuthContext, session_id: str, turn_id: str, exc: Exception

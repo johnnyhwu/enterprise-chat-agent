@@ -911,6 +911,11 @@ class TurnOrchestrator:
                 visible_tools=frozenset(t.name for t in enabled),
                 disabled_plugins=plan.disabled_plugins,
             )
+        hidden_tool_params = {
+            t.name: frozenset(plan.params_for_tool(t.name))
+            for t in enabled
+            if plan.params_for_tool(t.name)
+        }
         return await self._assembler.prepare_prefix(
             auth,
             session_id,
@@ -918,6 +923,7 @@ class TurnOrchestrator:
             tools=[t.definition for t in enabled],
             leaf_id=leaf,
             prompt_fragments=fragments,
+            hidden_tool_params=hidden_tool_params,
         )
 
     async def _restore_state(self, auth: AuthContext, ckpt: TurnCheckpoint) -> _TurnState:

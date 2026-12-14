@@ -60,6 +60,7 @@ from agent_harness.adapters.inbound.auth import (
     TokenVerifier,
 )
 from agent_harness.adapters.inbound.fastapi_sse import create_main_agent_app
+from agent_harness.application.concurrency import RunConcurrencyGuard
 from agent_harness.application.context_assembler import ContextAssembler
 from agent_harness.application.hook_bus import HookBus, HookContext, HookResult, OnErrorHook
 from agent_harness.application.orchestrator import (
@@ -135,6 +136,8 @@ class HarnessPorts:
     permissions: PermissionPort | None = None
     token_verifier: TokenVerifier | None = None
     telemetry: TelemetryPort | None = None
+    #: pod-local interactive/background admission control shared with ``AlwaysOnWorker``
+    concurrency: RunConcurrencyGuard | None = None
 
     def provide(self, **values: Any) -> None:
         """Fill ports that are still unset (explicit configuration always wins)."""
@@ -201,6 +204,7 @@ class HarnessRuntime:
     orchestrator: TurnOrchestrator
     turn_service: TurnService
     plugins: tuple[LoadedPlugin, ...] = ()
+    concurrency: RunConcurrencyGuard | None = None
 
 
 # =========================================================================== default plugins
@@ -598,6 +602,11 @@ class AgentApp:
         return self._ports
 
     @property
+    def concurrency(self) -> RunConcurrencyGuard | None:
+        """The admission guard handed to ``TurnService`` (share it with background workers)."""
+        return self.ports.concurrency
+
+    @property
     def runtime(self) -> HarnessRuntime:
         if self._runtime is None:
             self._runtime = self._build(self.ports)
@@ -673,6 +682,7 @@ class AgentApp:
             queue,
             ports.bus,
             auto_create_sessions=self._auto_create,
+            concurrency=ports.concurrency,
         )
         return HarnessRuntime(
             ports=ports,
@@ -685,6 +695,7 @@ class AgentApp:
             orchestrator=orchestrator,
             turn_service=service,
             plugins=tuple(loaded),
+            concurrency=ports.concurrency,
         )
 
     def build_ephemeral_runtime(

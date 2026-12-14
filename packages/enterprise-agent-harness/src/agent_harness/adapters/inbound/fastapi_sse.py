@@ -46,6 +46,7 @@ from agent_harness.domain.errors import (
     HarnessError,
     InvalidStateTransitionError,
     NotFoundError,
+    RateLimitExceededError,
     ValidationError,
 )
 from agent_harness.domain.events import StreamEvent, StreamEventType
@@ -167,6 +168,8 @@ def _status_for(exc: Exception) -> tuple[int, str]:
         return 422, str(exc) or "invalid request"
     if isinstance(exc, ConcurrencyConflictError | InvalidStateTransitionError):
         return 409, str(exc) or "conflict"
+    if isinstance(exc, RateLimitExceededError):
+        return 429, str(exc) or "too many requests"
     if isinstance(exc, AdapterUnavailableError):
         return 503, "a dependency is unavailable"
     if isinstance(exc, HarnessError):
@@ -260,7 +263,11 @@ def create_main_agent_app(
         status, detail = _status_for(exc)
         if status >= 500:
             logger.error("request failed: %r", exc)
-        headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
+        headers: dict[str, str] | None = None
+        if status == 401:
+            headers = {"WWW-Authenticate": "Bearer"}
+        elif isinstance(exc, RateLimitExceededError):
+            headers = {"Retry-After": str(max(1, int(exc.retry_after_seconds)))}
         return JSONResponse({"detail": detail}, status_code=status, headers=headers)
 
     @app.exception_handler(TimeoutError)

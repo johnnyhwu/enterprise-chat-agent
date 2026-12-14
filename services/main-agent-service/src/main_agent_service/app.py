@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -72,8 +72,10 @@ from agent_harness.adapters.outbound.skill_registry import (
 from agent_harness.adapters.outbound.token_cipher import AesGcmTokenCipher
 from agent_harness.app import SandboxFactory, UnavailableSandbox
 from agent_harness.application.always_on_worker import AlwaysOnWorker
+from agent_harness.application.concurrency import ConcurrencyPolicy, RunConcurrencyGuard
 from agent_harness.application.orchestrator import OrchestratorConfig
 from agent_harness.application.turn_service import TurnService
+from agent_harness.domain.errors import ValidationError
 from agent_harness.ports.context import MemoryPort
 from agent_harness.ports.execution import A2AClientPort
 from agent_harness.ports.governance import GuardrailPort, PermissionPort, TelemetryPort
@@ -106,6 +108,7 @@ from main_agent_service.ports import SourceReferencePort, TKMSPort
 __all__ = [
     "CHART_SKILLS",
     "MainAgentService",
+    "build_concurrency_guard",
     "build_llm",
     "create_app",
     "create_main_agent_runtime",
@@ -187,6 +190,37 @@ def build_llm(
         ) from exc
 
 
+def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValidationError(f"environment variable {name} must be an integer") from exc
+
+
+def build_concurrency_guard(env: Mapping[str, str] | None = None) -> RunConcurrencyGuard:
+    """Pod-local run admission control from ``MAX_TOTAL_RUNS`` / ``RESERVED_INTERACTIVE_RUNS``
+    / ``MAX_INTERACTIVE_PER_USER`` / ``MAX_BACKGROUND_PER_USER`` (fail fast on bad values)."""
+    env = os.environ if env is None else env
+    defaults = ConcurrencyPolicy()
+    return RunConcurrencyGuard(
+        ConcurrencyPolicy(
+            max_total_runs=_env_int(env, "MAX_TOTAL_RUNS", defaults.max_total_runs),
+            reserved_interactive_runs=_env_int(
+                env, "RESERVED_INTERACTIVE_RUNS", defaults.reserved_interactive_runs
+            ),
+            max_interactive_per_user=_env_int(
+                env, "MAX_INTERACTIVE_PER_USER", defaults.max_interactive_per_user
+            ),
+            max_background_per_user=_env_int(
+                env, "MAX_BACKGROUND_PER_USER", defaults.max_background_per_user
+            ),
+        )
+    )
+
+
 def _sandbox_plugin_args(
     settings: ServiceSettings, *, owned_clients: list[Any] | None = None
 ) -> dict[str, Any]:
@@ -242,6 +276,7 @@ def create_main_agent_runtime(
     outbox: OutboxPort | None = None,
     token_cipher: TokenCipherPort | None = None,
     task_runtime: TaskRuntimePort | None = None,
+    concurrency: RunConcurrencyGuard | None = None,
     extra_plugins: Sequence[Any] = (),
 ) -> MainAgentService:
     settings = settings or ServiceSettings.from_env()
@@ -286,6 +321,8 @@ def create_main_agent_runtime(
     timers = timers or InMemoryTimerStoreAdapter(cipher=cipher)
     outbox = outbox or InMemoryOutboxAdapter()
     task_runtime = task_runtime or DBOSRuntimeAdapter()
+    # ONE guard shared by interactive turns (TurnService) and the AlwaysOnWorker
+    concurrency = concurrency or build_concurrency_guard()
     timer_plugin = TimerPlugin(timers)
     notify_plugin = NotifyUserPlugin(outbox)
 
@@ -318,6 +355,7 @@ def create_main_agent_runtime(
         compaction=NonDestructiveCompactionAdapter(llm),
         ingestion=FastUploadIngestionAdapter(artifacts),
         task_runtime=task_runtime,
+        concurrency=concurrency,
     )
     agent = AgentApp.for_main_agent(
         name=settings.service_name,
@@ -349,6 +387,7 @@ def create_main_agent_runtime(
         cipher=cipher,
         permissions=permissions,
         auth_verifier=_verify_timer_token,
+        concurrency=concurrency,
     )
     return MainAgentService(
         settings=settings,

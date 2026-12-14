@@ -63,7 +63,7 @@ import dataclasses
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -196,11 +196,11 @@ class AssembledContext:
     evicted_image_ids: frozenset[str] = field(default_factory=frozenset)
 
 
-def tool_schema(defn: ToolDefinition) -> dict[str, Any]:
+def tool_schema(defn: ToolDefinition, *, extra_hidden: Collection[str] = ()) -> dict[str, Any]:
     return {
         "name": defn.name,
         "description": defn.description,
-        "parameters": dict(defn.parameters_schema) or {"type": "object", "properties": {}},
+        "parameters": defn.llm_parameters_schema(extra_hidden),
     }
 
 
@@ -430,6 +430,7 @@ class ContextAssembler:
         tools: Iterable[ToolDefinition] = (),
         memory_from_tree: bool = True,
         prompt_fragments: Iterable[tuple[str, str]] = (),
+        hidden_tool_params: Mapping[str, Collection[str]] | None = None,
     ) -> FrozenPrefix:
         parts = [self._base.rstrip()]
         fragments = sorted(
@@ -454,7 +455,11 @@ class ContextAssembler:
                 f"## User memory (frozen for this session)\n<memory>\n{memory_snapshot.strip()}\n</memory>"
             )
         system_prompt = "\n\n".join(parts)
-        schemas = tuple(tool_schema(t) for t in order_tool_definitions(tools, self._builtin_names))
+        hidden_map = hidden_tool_params or {}
+        schemas = tuple(
+            tool_schema(t, extra_hidden=hidden_map.get(t.name, ()))
+            for t in order_tool_definitions(tools, self._builtin_names)
+        )
         fingerprint = hashlib.sha256(
             (
                 system_prompt + "\x00" + json.dumps(schemas, sort_keys=True, ensure_ascii=False)
@@ -471,6 +476,7 @@ class ContextAssembler:
         tools: Iterable[ToolDefinition] = (),
         leaf_id: str | None = None,
         prompt_fragments: Iterable[tuple[str, str]] = (),
+        hidden_tool_params: Mapping[str, Collection[str]] | None = None,
     ) -> FrozenPrefix:
         """Freeze the prefix for a turn (memory read from the tree when present)."""
         path = await self._sessions.get_active_path(auth, session_id, leaf_id)
@@ -485,6 +491,7 @@ class ContextAssembler:
             tools=tools,
             memory_from_tree=from_tree,
             prompt_fragments=prompt_fragments,
+            hidden_tool_params=hidden_tool_params,
         )
 
     # ------------------------------------------------------------------ assembly

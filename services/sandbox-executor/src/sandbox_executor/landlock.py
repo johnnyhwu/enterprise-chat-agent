@@ -19,10 +19,15 @@ falls back to ``ephemeral_subprocess`` isolation (macOS development).
 from __future__ import annotations
 
 import ctypes
+import json
 import os
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 from collections.abc import Iterable
+from pathlib import Path
 
 # Syscall numbers are identical on x86_64 and aarch64 (unified numbering for new syscalls).
 SYS_LANDLOCK_CREATE_RULESET = 444
@@ -88,6 +93,27 @@ DEFAULT_READ_ONLY_PATHS: tuple[str, ...] = (
     "/proc/stat",
 )
 DEFAULT_DEVICE_PATHS: tuple[str, ...] = ("/dev",)
+
+VERIFY_TIMEOUT_SECONDS = 10.0
+_CANARY_CONTENT = "landlock-canary"
+
+# Runs *inside* the confined launcher: argv[1] = allowed dir, argv[2] = canary file outside it.
+_PROBE_SCRIPT = """
+import os, sys
+allowed, canary = sys.argv[1], sys.argv[2]
+ok = os.path.join(allowed, "ok.txt")
+with open(ok, "w") as fh:
+    fh.write("ok")
+with open(ok) as fh:
+    if fh.read() != "ok":
+        sys.exit("landlock probe: read-back inside the allowed directory failed")
+try:
+    with open(canary) as fh:
+        fh.read()
+except PermissionError:
+    sys.exit(0)
+sys.exit("landlock probe: canary outside the allowed directory was readable (NOT enforced)")
+"""
 
 
 class LandlockError(OSError):
@@ -218,3 +244,76 @@ def _add_path_rule(libc: ctypes.CDLL, ruleset_fd: int, path: str, access: int) -
             raise LandlockError(err, f"landlock_add_rule({path}) failed: {os.strerror(err)}")
     finally:
         os.close(fd)
+
+
+def verify_enforcement(
+    work_root: Path | None = None, *, extra_read_only_paths: Iterable[str] = ()
+) -> int:
+    """End-to-end self-check that Landlock is actually *enforced*, not merely advertised.
+
+    Spawns the real launcher with a ruleset that only grants read/write on a fresh
+    ``probe_<rand>/allowed/`` directory, then proves from inside the sandbox that writing there
+    works while reading a sibling ``canary.txt`` fails with ``PermissionError``. Returns the ABI;
+    raises :class:`LandlockError` if the kernel lacks Landlock or the probe does not behave.
+    """
+    abi = abi_version()
+    if abi < 1:
+        raise LandlockError("Landlock is not supported by this kernel")
+
+    if work_root is not None:
+        work_root.mkdir(parents=True, exist_ok=True)
+    probe_dir = Path(tempfile.mkdtemp(prefix="probe_", dir=work_root))  # mode 0700
+    try:
+        allowed = probe_dir / "allowed"
+        allowed.mkdir(mode=0o700)
+        canary = probe_dir / "canary.txt"
+        canary.write_text(_CANARY_CONTENT, encoding="utf-8")
+
+        ro_paths = list(DEFAULT_READ_ONLY_PATHS)
+        ro_paths += [sys.prefix, sys.base_prefix, sys.exec_prefix]
+        ro_paths += [os.path.dirname(os.path.realpath(sys.executable))]
+        ro_paths += list(extra_read_only_paths)
+        launcher_cfg = {
+            "landlock": True,
+            "rw_paths": [str(allowed)],
+            "ro_paths": list(dict.fromkeys(ro_paths)),
+            "dev_paths": list(DEFAULT_DEVICE_PATHS),
+            "rlimits": {},
+        }
+        argv = [
+            sys.executable,
+            "-I",
+            "-m",
+            "sandbox_executor._launcher",
+            json.dumps(launcher_cfg),
+            "--",
+            sys.executable,
+            "-I",
+            "-c",
+            _PROBE_SCRIPT,
+            str(allowed),
+            str(canary),
+        ]
+        try:
+            proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                argv,
+                cwd=allowed,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=VERIFY_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise LandlockError(
+                f"Landlock self-check timed out after {VERIFY_TIMEOUT_SECONDS:g}s"
+            ) from exc
+        except OSError as exc:
+            raise LandlockError(f"Landlock self-check could not start: {exc}") from exc
+        if proc.returncode != 0:
+            detail = proc.stderr.decode("utf-8", "replace").strip()[-500:]
+            raise LandlockError(
+                f"Landlock self-check failed (exit {proc.returncode}): {detail or 'no output'}"
+            )
+    finally:
+        shutil.rmtree(probe_dir, ignore_errors=True)
+    return abi

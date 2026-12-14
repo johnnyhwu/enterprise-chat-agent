@@ -70,3 +70,16 @@ class HookExecutionError(HarnessError):
         super().__init__(f"hook {hook_name!r} at {point!r} failed: {message}")
         self.hook_name = hook_name
         self.point = point
+
+
+class RateLimitExceededError(HarnessError):
+    """A run was refused because a concurrency limit (global or per-user) is saturated.
+
+    ``retry_after_seconds`` is a client hint (mapped to HTTP ``Retry-After``).
+    """
+
+    def __init__(
+        self, message: str = "concurrency limit exceeded", *, retry_after_seconds: int = 2
+    ) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds

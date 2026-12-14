@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import re
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Any
 
 from agent_harness.domain.errors import ValidationError
+
+_IDENTITY_PARAM_KEYS = frozenset(
+    {"user_id", "userid", "user", "auth", "auth_context", "sso_token", "owner_id", "tenant_id"}
+)
+
+
+def _norm_param_key(key: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", key.lower())
+
+
+_NORMALIZED_IDENTITY_PARAM_KEYS = frozenset(_norm_param_key(k) for k in _IDENTITY_PARAM_KEYS)
 
 
 class SkillScope(StrEnum):
@@ -73,13 +86,49 @@ class ToolDefinition:
     #: Optional set of run modes (e.g. ``{"background"}``) where this tool is visible.
     #: ``None`` means visible in all run modes.
     allowed_run_modes: frozenset[str] | None = None
+    #: Parameter keys stripped from the LLM JSON schema and dropped if supplied by the model.
+    omitted_params: frozenset[str] = frozenset()
+    #: Static/bound parameter values hidden from the LLM JSON schema and injected at runtime.
+    bound_params: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.side_effect, ToolSideEffect):
             object.__setattr__(self, "side_effect", ToolSideEffect(self.side_effect))
+        if not isinstance(self.omitted_params, frozenset):
+            object.__setattr__(self, "omitted_params", frozenset(self.omitted_params))
+        if not isinstance(self.bound_params, Mapping):
+            raise ValidationError("bound_params must be a mapping")
+        for key in self.bound_params:
+            if not isinstance(key, str) or not key:
+                raise ValidationError("bound_params keys must be non-empty strings")
+            if _norm_param_key(key) in _NORMALIZED_IDENTITY_PARAM_KEYS:
+                raise ValidationError(f"bound_params must never carry identity field {key!r}")
+        object.__setattr__(self, "bound_params", MappingProxyType(dict(self.bound_params)))
         props = self.parameters_schema.get("properties", {}) if self.parameters_schema else {}
         if "user_id" in props:
             raise ValidationError("tool schemas must never accept user_id")
+
+    def llm_parameters_schema(self, extra_hidden: Collection[str] = ()) -> dict[str, Any]:
+        """Return a JSON Schema copy with omitted, bound, and ``extra_hidden`` keys pruned."""
+        base = (
+            dict(self.parameters_schema)
+            if self.parameters_schema
+            else {"type": "object", "properties": {}}
+        )
+        hidden = set(self.omitted_params) | set(self.bound_params) | set(extra_hidden)
+        if not hidden:
+            return base
+        props = base.get("properties")
+        if isinstance(props, Mapping):
+            base["properties"] = {k: v for k, v in props.items() if k not in hidden}
+        required = base.get("required")
+        if isinstance(required, list | tuple):
+            kept_req = [r for r in required if r not in hidden]
+            if kept_req:
+                base["required"] = kept_req
+            else:
+                base.pop("required", None)
+        return base
 
 
 @dataclass(frozen=True, slots=True)

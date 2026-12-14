@@ -828,7 +828,14 @@ class TestLandlock:
         self, monkeypatch: pytest.MonkeyPatch, work_root: Path
     ) -> None:
         monkeypatch.setattr(executor_mod.landlock, "abi_version", lambda: 4)
+        verified: list[Path | None] = []
+        monkeypatch.setattr(
+            executor_mod.landlock,
+            "verify_enforcement",
+            lambda root, **_kw: verified.append(root) or 4,
+        )
         sb = SandboxExecutor(SandboxConfig(work_root=work_root, require_landlock=True))
+        assert verified == [work_root]  # startup self-check ran
         assert sb.isolation_mode is IsolationMode.LANDLOCK
         cfg = sb._launcher_config(work_root / "job_x", 2.5)
         assert cfg["landlock"] is True

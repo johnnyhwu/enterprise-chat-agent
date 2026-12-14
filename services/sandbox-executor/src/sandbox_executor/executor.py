@@ -27,6 +27,7 @@ import contextlib
 import fnmatch
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -56,6 +57,11 @@ _DEAD_PROXY = "http://127.0.0.1:0"
 _MAX_PATH_CHARS = 4_096
 _MAX_COMPONENT_CHARS = 255
 _SKIPPED_DIR_NAMES = frozenset({"__pycache__"})
+_READ_OPEN_FLAGS = (
+    os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+)
+
+logger = logging.getLogger(__name__)
 
 
 # --------------------------------------------------------------------------------------------
@@ -110,6 +116,7 @@ def _env_int(name: str, default: int) -> int:
 class SandboxConfig:
     work_root: Path | None = None  # parent of job_* dirs; None -> tempfile.gettempdir()
     require_landlock: bool = False  # production: refuse to start without Landlock
+    verify_landlock_on_startup: bool = True  # prove enforcement with a canary probe at startup
     max_concurrent_jobs: int = 4
     max_input_files: int = 1_000
     max_input_bytes: int = 64 * 1024 * 1024
@@ -133,6 +140,7 @@ class SandboxConfig:
         return cls(
             work_root=Path(work_root) if work_root else None,
             require_landlock=_env_bool("SANDBOX_REQUIRE_LANDLOCK", False),
+            verify_landlock_on_startup=_env_bool("SANDBOX_VERIFY_LANDLOCK", True),
             max_concurrent_jobs=_env_int("SANDBOX_MAX_CONCURRENT_JOBS", 4),
             memory_limit_bytes=_env_int("SANDBOX_MEMORY_LIMIT_BYTES", 4 * 1024**3) or None,
             use_ripgrep=None if use_rg is None else _env_bool("SANDBOX_USE_RIPGREP", True),
@@ -231,8 +239,17 @@ def materialize_files(root: Path, files: dict[str, bytes]) -> dict[str, str]:
     return baseline
 
 
+def _open_regular_file(path: Path) -> int:
+    """Open ``path`` for reading without following symlinks or blocking on FIFOs/devices."""
+    fd = os.open(path, _READ_OPEN_FLAGS)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(f"not a regular file: {path}")
+    return fd
+
+
 def _sha256_regular_file(path: Path) -> str:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    fd = _open_regular_file(path)
     digest = hashlib.sha256()
     with os.fdopen(fd, "rb") as fh:
         while chunk := fh.read(_READ_CHUNK):
@@ -241,7 +258,7 @@ def _sha256_regular_file(path: Path) -> str:
 
 
 def _read_regular_file(path: Path, *, max_bytes: int | None = None) -> bytes | None:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    fd = _open_regular_file(path)
     with os.fdopen(fd, "rb") as fh:
         if max_bytes is None:
             return fh.read()
@@ -612,8 +629,28 @@ class SandboxExecutor:
             raise SandboxUnavailableError(
                 "SANDBOX_REQUIRE_LANDLOCK is set but this kernel does not support Landlock"
             )
+        if self._landlock_abi >= 1 and self._config.verify_landlock_on_startup:
+            self._verify_landlock()
         self._semaphore = asyncio.Semaphore(self._config.max_concurrent_jobs)
         self._rg_path = self._resolve_ripgrep()
+
+    def _verify_landlock(self) -> None:
+        try:
+            landlock.verify_enforcement(
+                self._config.work_root,
+                extra_read_only_paths=self._config.extra_read_only_paths,
+            )
+        except landlock.LandlockError as exc:
+            if self._config.require_landlock:
+                raise SandboxUnavailableError(f"Landlock startup self-check failed: {exc}") from exc
+            logger.warning(
+                "SECURITY: Landlock ABI %d is advertised but the startup self-check failed (%s); "
+                "falling back to ephemeral_subprocess isolation WITHOUT filesystem confinement. "
+                "Set SANDBOX_REQUIRE_LANDLOCK=1 to refuse to start instead.",
+                self._landlock_abi,
+                exc,
+            )
+            self._landlock_abi = 0
 
     # -- introspection -------------------------------------------------------------------
 

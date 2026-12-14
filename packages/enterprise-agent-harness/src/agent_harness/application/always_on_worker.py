@@ -20,10 +20,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 
+from agent_harness.application.concurrency import RunConcurrencyGuard
 from agent_harness.application.orchestrator import TurnOrchestrator, TurnOutcome, TurnResult
 from agent_harness.domain.auth import AuthContext
 from agent_harness.domain.common import new_id, utcnow
-from agent_harness.domain.errors import AuthenticationError
+from agent_harness.domain.errors import AuthenticationError, RateLimitExceededError
 from agent_harness.domain.runtime import (
     InboxEvent,
     RunMode,
@@ -87,6 +88,7 @@ class AlwaysOnWorker:
         cipher: TokenCipherPort | None = None,
         permissions: PermissionPort | None = None,
         auth_verifier: AuthVerifier | None = None,
+        concurrency: RunConcurrencyGuard | None = None,
     ) -> None:
         self._inbox = inbox
         self._timers = timers
@@ -95,6 +97,7 @@ class AlwaysOnWorker:
         self._cipher = cipher
         self._permissions = permissions
         self._auth_verifier = auth_verifier
+        self._concurrency = concurrency
 
     async def _build_timer_auth(self, timer: TimerSpec) -> AuthContext:
         token = ""
@@ -195,7 +198,7 @@ class AlwaysOnWorker:
         enqueued = 1 if inserted else 0
 
         try:
-            result = await self.drain_session_inbox(auth, session_id)
+            result, deferred = await self._drain_session_inbox_status(auth, session_id)
         except AuthenticationError:
             await self._handle_reauth_required(base_auth, timer, ref, session_id=session_id)
             return TickSummary(0, enqueued, 0, 1, 0)
@@ -203,6 +206,10 @@ class AlwaysOnWorker:
             logger.exception("background run failed for timer %s", timer.id)
             await self._timers.advance_after_fire(auth, timer.id, fired_at=ref)
             return TickSummary(0, enqueued, 0, 0, 1)
+        if deferred:
+            # Background pool saturated: do not advance/complete the timer yet so a one-shot
+            # timer is not marked completed before its pending inbox event actually runs.
+            return TickSummary(0, enqueued, 0, 0, 0)
         if _needs_reauth(result):
             await self._handle_reauth_required(base_auth, timer, ref, session_id=session_id)
             return TickSummary(0, enqueued, 1, 1, 0)
@@ -258,7 +265,33 @@ class AlwaysOnWorker:
         )
 
     async def drain_session_inbox(self, auth: AuthContext, session_id: str) -> TurnResult | None:
-        """Claim all pending inbox events for ``(auth.user_id, session_id)`` as ONE batched Run."""
+        """Claim all pending inbox events for ``(auth.user_id, session_id)`` as ONE batched Run.
+
+        With a :class:`RunConcurrencyGuard`, a background slot is acquired *before* the
+        batch is claimed: when background capacity is saturated the events stay
+        ``pending`` (never ``failed``) and ``None`` is returned so a later drain runs them.
+        """
+        result, _deferred = await self._drain_session_inbox_status(auth, session_id)
+        return result
+
+    async def _drain_session_inbox_status(
+        self, auth: AuthContext, session_id: str
+    ) -> tuple[TurnResult | None, bool]:
+        if self._concurrency is None:
+            return await self._drain_claimed(auth, session_id), False
+        try:
+            permit = await self._concurrency.acquire_background(auth.user_id)
+        except RateLimitExceededError:
+            logger.info(
+                "background capacity saturated; inbox for session %s left pending", session_id
+            )
+            return None, True
+        try:
+            return await self._drain_claimed(auth, session_id), False
+        finally:
+            permit.release()
+
+    async def _drain_claimed(self, auth: AuthContext, session_id: str) -> TurnResult | None:
         batch = await self._inbox.claim_batch(auth, session_id=session_id)
         if not batch:
             return None
