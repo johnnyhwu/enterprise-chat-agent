@@ -1,0 +1,33 @@
+# Domain Agent directory for the Main Agent's `call_agent` tool (spec §7.1).
+#
+# * `name` must match the AAA resource the caller is granted (AAA decides *who* may call
+#   an agent; this file only decides *where* the agent lives).
+# * `url` is the agent's Google A2A JSON-RPC endpoint (its Agent Card is served at
+#   `<base>/.well-known/agent.json`). `${VAR:-default}` is expanded from the environment,
+#   so each environment can point at its own cluster DNS names without editing this file.
+# * The Main Agent forwards only the caller's SSO token; user_id is never sent.
+version: 1
+domain_agents:
+  - name: finance_agent
+    description: >-
+      Finance reporting: quarterly revenue by region and product line, budget execution
+      rate and expense breakdowns. Returns a concise answer plus a CSV export.
+    url: "${FINANCE_AGENT_URL:-http://finance-agent.agents.svc.cluster.local:8080/a2a}"
+    aaa_resource_id: "agent:finance"
+    timeout_seconds: 120
+
+  - name: hr_agent
+    description: >-
+      HR analytics: headcount, hiring, attrition and leave statistics by department.
+      Aggregated data only; never returns individual employee records.
+    url: "${HR_AGENT_URL:-http://hr-agent.agents.svc.cluster.local:8080/a2a}"
+    aaa_resource_id: "agent:hr"
+    timeout_seconds: 120
+
+  - name: ops_agent
+    description: >-
+      IT operations: incident counts, MTTR, change failure rate and service uptime
+      reports per service and quarter.
+    url: "${OPS_AGENT_URL:-http://ops-agent.agents.svc.cluster.local:8080/a2a}"
+    aaa_resource_id: "agent:ops"
+    timeout_seconds: 120

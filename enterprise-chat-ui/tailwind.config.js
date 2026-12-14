@@ -1,0 +1,76 @@
+/** @type {import('tailwindcss').Config} */
+export default {
+  content: ["./index.html", "./src/**/*.{ts,tsx}"],
+  darkMode: "class",
+  theme: {
+    extend: {
+      fontFamily: {
+        sans: [
+          "-apple-system",
+          "BlinkMacSystemFont",
+          '"Segoe UI"',
+          '"PingFang TC"',
+          '"Noto Sans TC"',
+          '"Microsoft JhengHei"',
+          '"Hiragino Sans"',
+          "sans-serif",
+        ],
+        mono: [
+          "JetBrains Mono",
+          "SFMono-Regular",
+          "Menlo",
+          "Consolas",
+          '"PingFang TC"',
+          '"Microsoft JhengHei"',
+          "monospace",
+        ],
+      },
+      colors: {
+        bg: "rgb(var(--c-bg) / <alpha-value>)",
+        panel: "rgb(var(--c-panel) / <alpha-value>)",
+        elev: "rgb(var(--c-elev) / <alpha-value>)",
+        line: "rgb(var(--c-line) / <alpha-value>)",
+        fg: "rgb(var(--c-fg) / <alpha-value>)",
+        muted: "rgb(var(--c-muted) / <alpha-value>)",
+        subtle: "rgb(var(--c-subtle) / <alpha-value>)",
+        accent: "rgb(var(--c-accent) / <alpha-value>)",
+        hover: "rgb(var(--c-hover) / <alpha-value>)",
+        warn: "rgb(var(--c-warn) / <alpha-value>)",
+        danger: "rgb(var(--c-danger) / <alpha-value>)",
+        success: "rgb(var(--c-success) / <alpha-value>)",
+        info: "rgb(var(--c-info) / <alpha-value>)",
+      },
+      boxShadow: {
+        card: "var(--shadow-card)",
+        float: "var(--shadow-float)",
+        modal: "var(--shadow-modal)",
+        focus: "var(--focus-ring)",
+      },
+      // Type scale. `text-base` stays 16px: it is the iOS no-zoom size for text inputs.
+      fontSize: {
+        "2xs": ["11px", { lineHeight: "16px" }],
+        xs: ["12px", { lineHeight: "16px" }],
+        sm: ["13px", { lineHeight: "20px" }],
+        ui: ["14px", { lineHeight: "20px" }],
+        md: ["15px", { lineHeight: "24px" }],
+        prose: ["16px", { lineHeight: "28px" }],
+      },
+      maxWidth: { reading: "768px" },
+      keyframes: {
+        pulseDot: { "0%,100%": { opacity: "1", transform: "scale(1)" }, "50%": { opacity: ".45", transform: "scale(.8)" } },
+        fadeIn: { from: { opacity: "0", transform: "translateY(4px)" }, to: { opacity: "1", transform: "none" } },
+        slideIn: { from: { transform: "translateX(100%)" }, to: { transform: "none" } },
+        shimmer: { "0%": { backgroundPosition: "-200% 0" }, "100%": { backgroundPosition: "200% 0" } },
+        blink: { "0%,100%": { opacity: "1" }, "50%": { opacity: "0" } },
+      },
+      animation: {
+        pulseDot: "pulseDot 1.4s ease-in-out infinite",
+        fadeIn: "fadeIn .18s ease-out",
+        slideIn: "slideIn .22s cubic-bezier(.2,.8,.2,1)",
+        shimmer: "shimmer 2.2s linear infinite",
+        blink: "blink 1s step-end infinite",
+      },
+    },
+  },
+  plugins: [],
+};
